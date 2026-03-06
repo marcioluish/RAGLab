@@ -1,0 +1,10 @@
+gradio>=5.0.0
+openai>=1.109.0
+chromadb>=0.6.0
+litellm>=1.0.0
+pydantic>=2.0.0
+pymupdf4llm>=0.0.17
+tenacity>=8.0.0
+pandas>=2.0.0
+python-dotenv>=1.0.0
+tqdm>=4.0.0

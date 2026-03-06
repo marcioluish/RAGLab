@@ -1,0 +1,20 @@
+services:
+  app:
+    build: ./app
+    ports:
+      - "7860:7860"
+    env_file:
+      - .env
+    volumes:
+      - chroma_data:/app/data/chroma
+      - uploads:/app/data/uploads
+    networks:
+      - raglab-network
+
+networks:
+  raglab-network:
+    driver: bridge
+
+volumes:
+  chroma_data:
+  uploads:
