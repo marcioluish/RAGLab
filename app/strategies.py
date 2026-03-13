@@ -246,7 +246,7 @@ Available actions:
 On the last turn you MUST choose "answer".
 If you already have sufficient context, choose "answer" early."""
     response = completion(
-        model="openai/gpt-4.1-nano",
+        model=config.answer_model,
         messages=[{"role": "user", "content": prompt}],
         response_format=AgentAction,
     )

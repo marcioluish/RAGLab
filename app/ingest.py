@@ -6,22 +6,13 @@ from typing import Any
 import pymupdf4llm
 from chromadb import PersistentClient
 from litellm import completion
-from openai import OpenAI
 from pydantic import BaseModel, Field
 from tenacity import retry, wait_exponential
 
 from config import CHROMA_PATH, COLLECTION_NAME, RAGConfig, SUPPORTED_FILE_TYPES
+from embeddings import get_embeddings
 
 wait = wait_exponential(multiplier=1, min=10, max=240)
-
-_openai_client = None
-
-
-def _get_openai():
-    global _openai_client
-    if _openai_client is None:
-        _openai_client = OpenAI()
-    return _openai_client
 
 
 class Result(BaseModel):
@@ -162,13 +153,7 @@ def embed_and_store(chunks: list[Result], config: RAGConfig) -> int:
         chroma.delete_collection(COLLECTION_NAME)
 
     texts = [chunk.page_content for chunk in chunks]
-
-    batch_size = 128
-    all_vectors: list[list[float]] = []
-    for i in range(0, len(texts), batch_size):
-        batch = texts[i : i + batch_size]
-        emb = _get_openai().embeddings.create(model=config.embedding_model, input=batch).data
-        all_vectors.extend([e.embedding for e in emb])
+    all_vectors = get_embeddings(texts, config.embedding_model)
 
     collection = chroma.get_or_create_collection(COLLECTION_NAME)
     ids = [str(i) for i in range(len(chunks))]

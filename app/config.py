@@ -1,8 +1,15 @@
 from pydantic import BaseModel, field_validator
 
+LOCAL_EMBEDDING_PREFIX = "local/"
+
 EMBEDDING_MODELS = [
     "text-embedding-3-small",
     "text-embedding-3-large",
+    "local/all-MiniLM-L6-v2",
+    "local/all-MiniLM-L12-v2",
+    "local/all-mpnet-base-v2",
+    "local/BAAI/bge-small-en-v1.5",
+    "local/BAAI/bge-base-en-v1.5",
 ]
 
 LLM_MODELS = [

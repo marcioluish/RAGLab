@@ -24,8 +24,8 @@ load_dotenv(override=True)
 # Evaluation metric formatting (adapted from original evaluator.py)
 # ---------------------------------------------------------------------------
 
-MRR_GREEN, MRR_AMBER = 0.9, 0.75
-NDCG_GREEN, NDCG_AMBER = 0.9, 0.75
+MRR_GREEN, MRR_AMBER = 0.9, 0.75 # Mean Reciprocal Rank
+NDCG_GREEN, NDCG_AMBER = 0.9, 0.75 # Normalized Discounted Cumulative Gain
 COVERAGE_GREEN, COVERAGE_AMBER = 90.0, 75.0
 ANSWER_GREEN, ANSWER_AMBER = 4.5, 4.0
 
@@ -298,7 +298,7 @@ def run_answer_eval(test_file_path, *setup_values, progress=gr.Progress()):
 def main():
     theme = gr.themes.Soft(font=["Inter", "system-ui", "sans-serif"])
 
-    with gr.Blocks(title="RAGLab", theme=theme) as ui:
+    with gr.Blocks(title="RAGLab") as ui:
         gr.Markdown("# RAGLab — Configurable RAG Workbench")
 
         # Shared state for evaluation test file
@@ -427,8 +427,6 @@ def main():
                         chatbot = gr.Chatbot(
                             label="Conversation",
                             height=500,
-                            type="messages",
-                            show_copy_button=True,
                         )
                         message = gr.Textbox(
                             placeholder="Ask a question about your documents...",
@@ -517,7 +515,7 @@ def main():
                 outputs=[answer_metrics_html, answer_chart],
             )
 
-    ui.launch(server_name="0.0.0.0", server_port=7860)
+    ui.launch(server_name="0.0.0.0", server_port=7860, theme=theme)
 
 
 if __name__ == "__main__":

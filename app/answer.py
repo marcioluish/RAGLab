@@ -5,22 +5,13 @@ from typing import Any
 
 from chromadb import PersistentClient
 from litellm import completion
-from openai import OpenAI
 from pydantic import BaseModel, Field
 from tenacity import retry, wait_exponential
 
 from config import CHROMA_PATH, COLLECTION_NAME, RAGConfig
+from embeddings import get_embedding
 
 wait = wait_exponential(multiplier=1, min=10, max=240)
-
-_openai_client = None
-
-
-def _get_openai():
-    global _openai_client
-    if _openai_client is None:
-        _openai_client = OpenAI()
-    return _openai_client
 
 SYSTEM_PROMPT = """\
 You are a knowledgeable, friendly assistant answering questions based on the provided documents.
@@ -68,9 +59,7 @@ def _completion_kwargs(config: RAGConfig) -> dict:
 
 def vector_search(question: str, config: RAGConfig) -> list[Result]:
     collection = _get_collection()
-    embedding = _get_openai().embeddings.create(
-        model=config.embedding_model, input=[question]
-    ).data[0].embedding
+    embedding = get_embedding(question, config.embedding_model)
     results = collection.query(query_embeddings=[embedding], n_results=config.retrieval_k)
     return [
         Result(page_content=doc, metadata=meta)
@@ -81,9 +70,7 @@ def vector_search(question: str, config: RAGConfig) -> list[Result]:
 def vector_search_with_distances(question: str, config: RAGConfig) -> tuple[list[Result], list[float]]:
     """Vector search returning both results and their distance scores."""
     collection = _get_collection()
-    embedding = _get_openai().embeddings.create(
-        model=config.embedding_model, input=[question]
-    ).data[0].embedding
+    embedding = get_embedding(question, config.embedding_model)
     results = collection.query(
         query_embeddings=[embedding], n_results=config.retrieval_k, include=["documents", "metadatas", "distances"]
     )
