@@ -8,6 +8,7 @@ services:
     volumes:
       - chroma_data:/app/data/chroma
       - uploads:/app/data/uploads
+      - hf_cache:/root/.cache/huggingface
     networks:
       - raglab-network
 
@@ -18,3 +19,4 @@ networks:
 volumes:
   chroma_data:
   uploads:
+  hf_cache:
