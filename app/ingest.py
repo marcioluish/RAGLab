@@ -11,6 +11,7 @@ from tenacity import retry, wait_exponential
 
 from config import CHROMA_PATH, COLLECTION_NAME, RAGConfig, SUPPORTED_FILE_TYPES
 from embeddings import get_embeddings
+from pipeline_status import StatusCallback, report
 
 wait = wait_exponential(multiplier=1, min=10, max=240)
 
@@ -139,22 +140,36 @@ def chunk_document(document: dict, config: RAGConfig) -> list[Result]:
     return [chunk.as_result(document["source"], document["type"]) for chunk in parsed]
 
 
-def create_chunks(documents: list[dict], config: RAGConfig) -> list[Result]:
+def create_chunks(
+    documents: list[dict],
+    config: RAGConfig,
+    on_status: StatusCallback = None,
+) -> list[Result]:
     chunks: list[Result] = []
-    for doc in documents:
+    total = len(documents)
+    for i, doc in enumerate(documents):
+        report(on_status, f"Chunking document {i + 1}/{total}: {doc['source']}...")
         chunks.extend(chunk_document(doc, config))
     return chunks
 
 
-def embed_and_store(chunks: list[Result], config: RAGConfig) -> int:
+def embed_and_store(
+    chunks: list[Result],
+    config: RAGConfig,
+    on_status: StatusCallback = None,
+) -> int:
     """Embed chunks and store in ChromaDB. Returns the number of stored documents."""
     chroma = PersistentClient(path=CHROMA_PATH)
     if COLLECTION_NAME in [c.name for c in chroma.list_collections()]:
         chroma.delete_collection(COLLECTION_NAME)
 
+    report(on_status, f"Embedding {len(chunks)} chunks...")
     texts = [chunk.page_content for chunk in chunks]
-    all_vectors = get_embeddings(texts, config.embedding_model)
+    all_vectors = get_embeddings(
+        texts, config.embedding_model, on_status=on_status,
+    )
 
+    report(on_status, "Storing embeddings in ChromaDB...")
     collection = chroma.get_or_create_collection(COLLECTION_NAME)
     ids = [str(i) for i in range(len(chunks))]
     metas = [chunk.metadata for chunk in chunks]
@@ -162,11 +177,16 @@ def embed_and_store(chunks: list[Result], config: RAGConfig) -> int:
     return collection.count()
 
 
-def ingest_files(file_paths: list[str], config: RAGConfig) -> tuple[int, int]:
+def ingest_files(
+    file_paths: list[str],
+    config: RAGConfig,
+    on_status: StatusCallback = None,
+) -> tuple[int, int]:
     """Full ingestion pipeline. Returns (num_documents, num_chunks)."""
+    report(on_status, "Validating and reading files...")
     documents = read_uploaded_files(file_paths)
     if not documents:
         raise FileValidationError("No valid documents found in uploaded files.")
-    chunks = create_chunks(documents, config)
-    num_stored = embed_and_store(chunks, config)
+    chunks = create_chunks(documents, config, on_status)
+    num_stored = embed_and_store(chunks, config, on_status)
     return len(documents), num_stored

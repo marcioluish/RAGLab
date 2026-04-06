@@ -16,6 +16,7 @@ from config import (
 from evaluation.eval import evaluate_all_answers, evaluate_all_retrieval
 from evaluation.test import TestQuestion, load_tests
 from ingest import FileValidationError, ingest_files
+from pipeline_status import count_retrieval_steps
 from strategies import run_strategy
 
 load_dotenv(override=True)
@@ -133,14 +134,24 @@ def format_context(context):
     return result
 
 
-def handle_chat(history, *setup_values):
+def handle_chat(history, *setup_values, progress=gr.Progress()):
     if not history:
         return history, "*No messages yet*"
     last_message = history[-1]["content"]
     prior = history[:-1]
     config = _build_config(*setup_values)
+
+    total_steps = count_retrieval_steps(config)
+    step = [0]
+
+    def on_status(msg):
+        step[0] += 1
+        progress(min(step[0] / total_steps, 0.99), desc=msg)
+
     try:
-        answer, context = run_strategy(last_message, prior, config)
+        answer, context = run_strategy(
+            last_message, prior, config, on_status=on_status,
+        )
     except Exception as e:
         answer = f"Error: {e}"
         context = []
@@ -158,13 +169,17 @@ def add_user_message(message, history):
 # File upload handler
 # ---------------------------------------------------------------------------
 
-def handle_file_upload(files, *setup_values):
+def handle_file_upload(files, *setup_values, progress=gr.Progress()):
     if not files:
         return "No files selected."
     config = _build_config(*setup_values)
     file_paths = [f.name if hasattr(f, "name") else str(f) for f in files]
+
+    def on_status(msg):
+        progress(0, desc=msg)
+
     try:
-        num_docs, num_chunks = ingest_files(file_paths, config)
+        num_docs, num_chunks = ingest_files(file_paths, config, on_status=on_status)
         return (
             f"<div style='padding:15px;background:#d4edda;border-radius:8px;border:1px solid #c3e6cb;'>"
             f"<b>Ingestion complete:</b> {num_docs} document(s) processed into {num_chunks} chunks.</div>"
@@ -221,13 +236,16 @@ def run_retrieval_eval(test_file_path, *setup_values, progress=gr.Progress()):
     category_mrr = defaultdict(list)
     count = 0
 
-    for test, result, prog_value in evaluate_all_retrieval(tests, config):
+    def on_status(msg):
+        progress(count / len(tests), desc=f"Test {count + 1}/{len(tests)}: {msg}")
+
+    for test, result, prog_value in evaluate_all_retrieval(tests, config, on_status=on_status):
         count += 1
         total_mrr += result.mrr
         total_ndcg += result.ndcg
         total_coverage += result.keyword_coverage
         category_mrr[test.category].append(result.mrr)
-        progress(prog_value, desc=f"Evaluating test {count}/{len(tests)}...")
+        progress(prog_value, desc=f"Test {count}/{len(tests)} complete")
 
     avg_mrr = total_mrr / count
     avg_ndcg = total_ndcg / count
@@ -261,13 +279,16 @@ def run_answer_eval(test_file_path, *setup_values, progress=gr.Progress()):
     category_acc = defaultdict(list)
     count = 0
 
-    for test, result, prog_value in evaluate_all_answers(tests, config):
+    def on_status(msg):
+        progress(count / len(tests), desc=f"Test {count + 1}/{len(tests)}: {msg}")
+
+    for test, result, prog_value in evaluate_all_answers(tests, config, on_status=on_status):
         count += 1
         total_acc += result.accuracy
         total_comp += result.completeness
         total_rel += result.relevance
         category_acc[test.category].append(result.accuracy)
-        progress(prog_value, desc=f"Evaluating test {count}/{len(tests)}...")
+        progress(prog_value, desc=f"Test {count}/{len(tests)} complete")
 
     avg_acc = total_acc / count
     avg_comp = total_comp / count

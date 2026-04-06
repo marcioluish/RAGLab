@@ -41,12 +41,12 @@ class RAGConfig(BaseModel):
     rerank_model: str = "openai/gpt-4.1-nano"
     chunking_model: str = "openai/gpt-4.1-nano"
 
-    temperature: float = 0.7
-    top_p: float = 1.0
+    temperature: float = 0.7 # moderate balance between creativity and accuracy
+    top_p: float = 1.0 # set of tokens whose cumulative probability exceeds p
     max_tokens: int = 1024
 
-    retrieval_k: int = 20
-    final_k: int = 10
+    retrieval_k: int = 20 # number of chunks to retrieve
+    final_k: int = 10 # number of chunks to return to the answer model
 
     query_rewriting: bool = True
     reranking: bool = True

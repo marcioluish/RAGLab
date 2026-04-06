@@ -23,6 +23,7 @@ from answer import (
 )
 from config import RAGConfig
 from evaluation.utils import AnswerEval, score_answer
+from pipeline_status import StatusCallback, report
 
 wait = wait_exponential(multiplier=1, min=10, max=240)
 
@@ -37,23 +38,29 @@ def corrective_rag(
     question: str,
     history: list[dict] | None = None,
     config: RAGConfig | None = None,
+    on_status: StatusCallback = None,
 ) -> tuple[str, list[Result]]:
     """Run static pipeline, judge the result, retry once if quality is insufficient."""
     config = config or RAGConfig()
-    answer, chunks = static_answer(question, history, config)
+    answer, chunks = static_answer(question, history, config, on_status=on_status)
 
+    report(on_status, "Judging answer quality...")
     context_text = "\n\n".join(c.page_content for c in chunks) or "No context."
     evaluation = score_answer(question, answer, context_text, model=config.answer_model)
 
     if evaluation.accuracy >= 4 and evaluation.completeness >= 4:
         return answer, chunks
 
+    report(on_status, "Refining query from feedback...")
     refined_query = _refine_from_feedback(question, evaluation.feedback, config)
-    extra_chunks = fetch_context(refined_query, history, config)
+    report(on_status, "Re-retrieving with refined query...")
+    extra_chunks = fetch_context(refined_query, history, config, on_status=on_status)
     merged = merge_chunks(chunks, extra_chunks)
     if config.reranking:
+        report(on_status, "Reranking merged results...")
         merged = rerank(question, merged, config)
     final_chunks = merged[: config.final_k]
+    report(on_status, "Generating improved answer...")
     retry_answer = generate_answer(question, history, final_chunks, config)
     return retry_answer, final_chunks
 
@@ -81,28 +88,35 @@ def confidence_gated(
     question: str,
     history: list[dict] | None = None,
     config: RAGConfig | None = None,
+    on_status: StatusCallback = None,
 ) -> tuple[str, list[Result]]:
     """Use retrieval distance scores to decide whether to expand retrieval."""
     config = config or RAGConfig()
-    chunks, distances = vector_search_with_distances(question, config)
+    report(on_status, "Searching with confidence scoring...")
+    chunks, distances = vector_search_with_distances(question, config, on_status=on_status)
 
     top_distance = distances[0] if distances else float("inf")
     needs_expansion = top_distance > CONFIDENCE_DISTANCE_THRESHOLD
 
     if needs_expansion:
+        report(on_status, "Low confidence — expanding retrieval...")
         if config.query_rewriting:
+            report(on_status, "Rewriting query for expansion...")
             rewritten = rewrite_query(question, history, config)
-            extra_vector = vector_search(rewritten, config)
+            extra_vector = vector_search(rewritten, config, on_status=on_status)
             chunks = merge_chunks(chunks, extra_vector)
 
         if config.hybrid_search:
+            report(on_status, "Running keyword search...")
             extra_keyword = keyword_search(question)
             chunks = merge_chunks(chunks, extra_keyword)
 
     if config.reranking and chunks:
+        report(on_status, "Reranking results...")
         chunks = rerank(question, chunks, config)
 
     final_chunks = chunks[: config.final_k]
+    report(on_status, "Generating answer...")
     answer = generate_answer(question, history, final_chunks, config)
     return answer, final_chunks
 
@@ -121,22 +135,28 @@ def structured_decisions(
     question: str,
     history: list[dict] | None = None,
     config: RAGConfig | None = None,
+    on_status: StatusCallback = None,
 ) -> tuple[str, list[Result]]:
     """Run static pipeline, ask LLM a structured question, do one targeted retry if needed."""
     config = config or RAGConfig()
-    chunks = fetch_context(question, history, config)
+    chunks = fetch_context(question, history, config, on_status=on_status)
+    report(on_status, "Generating draft answer...")
     answer = generate_answer(question, history, chunks, config)
 
+    report(on_status, "Running structured sufficiency judge...")
     decision = _structured_judge(question, answer, chunks, config)
 
     if decision.sufficient:
         return answer, chunks
 
-    extra_chunks = fetch_context(decision.suggested_query, history, config)
+    report(on_status, "Retrieving missing information...")
+    extra_chunks = fetch_context(decision.suggested_query, history, config, on_status=on_status)
     merged = merge_chunks(chunks, extra_chunks)
     if config.reranking:
+        report(on_status, "Reranking merged results...")
         merged = rerank(question, merged, config)
     final_chunks = merged[: config.final_k]
+    report(on_status, "Generating refined answer...")
     refined_answer = generate_answer(question, history, final_chunks, config)
     return refined_answer, final_chunks
 
@@ -181,6 +201,7 @@ def budget_capped_agent(
     question: str,
     history: list[dict] | None = None,
     config: RAGConfig | None = None,
+    on_status: StatusCallback = None,
 ) -> tuple[str, list[Result]]:
     """Lightweight ReAct loop (max 3 turns) with vector_search and text_search tools."""
     config = config or RAGConfig()
@@ -188,26 +209,31 @@ def budget_capped_agent(
     observations: list[str] = []
 
     for turn in range(MAX_AGENT_TURNS):
+        report(on_status, f"Agent turn {turn + 1}/{MAX_AGENT_TURNS}: deciding action...")
         action = _agent_decide(question, observations, turn, config)
 
         if action.action == "answer":
             if config.reranking and all_chunks:
+                report(on_status, "Reranking results...")
                 all_chunks = rerank(question, all_chunks, config)
             final_chunks = all_chunks[: config.final_k]
             if final_chunks:
+                report(on_status, "Generating final answer...")
                 answer = generate_answer(question, history, final_chunks, config)
             else:
                 answer = action.query
             return answer, final_chunks
 
         elif action.action == "vector_search":
-            new_chunks = vector_search(action.query, config)
+            report(on_status, f"Agent turn {turn + 1}: vector search...")
+            new_chunks = vector_search(action.query, config, on_status=on_status)
             all_chunks = merge_chunks(all_chunks, new_chunks)
             observations.append(
                 f"Turn {turn + 1}: vector_search('{action.query}') → {len(new_chunks)} chunks"
             )
 
         elif action.action == "text_search":
+            report(on_status, f"Agent turn {turn + 1}: keyword search...")
             new_chunks = keyword_search(action.query)
             all_chunks = merge_chunks(all_chunks, new_chunks)
             observations.append(
@@ -217,10 +243,11 @@ def budget_capped_agent(
         else:
             observations.append(f"Turn {turn + 1}: Unknown action '{action.action}', skipping.")
 
-    # Exhausted turns — generate answer with whatever we have
     if config.reranking and all_chunks:
+        report(on_status, "Reranking results...")
         all_chunks = rerank(question, all_chunks, config)
     final_chunks = all_chunks[: config.final_k]
+    report(on_status, "Generating answer...")
     answer = generate_answer(question, history, final_chunks, config)
     return answer, final_chunks
 
@@ -270,8 +297,9 @@ def run_strategy(
     question: str,
     history: list[dict] | None = None,
     config: RAGConfig | None = None,
+    on_status: StatusCallback = None,
 ) -> tuple[str, list[Result]]:
     """Dispatch to the configured strategy."""
     config = config or RAGConfig()
     handler = STRATEGY_MAP.get(config.strategy, static_answer)
-    return handler(question, history, config)
+    return handler(question, history, config, on_status=on_status)

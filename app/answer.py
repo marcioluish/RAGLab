@@ -10,6 +10,7 @@ from tenacity import retry, wait_exponential
 
 from config import CHROMA_PATH, COLLECTION_NAME, RAGConfig
 from embeddings import get_embedding
+from pipeline_status import StatusCallback, report
 
 wait = wait_exponential(multiplier=1, min=10, max=240)
 
@@ -57,9 +58,17 @@ def _completion_kwargs(config: RAGConfig) -> dict:
 # Core retrieval
 # ---------------------------------------------------------------------------
 
-def vector_search(question: str, config: RAGConfig) -> list[Result]:
+def vector_search(
+    question: str,
+    config: RAGConfig,
+    on_status: StatusCallback = None,
+) -> list[Result]:
     collection = _get_collection()
-    embedding = get_embedding(question, config.embedding_model)
+    embedding = get_embedding(
+        question,
+        config.embedding_model,
+        on_status=on_status,
+    )
     results = collection.query(query_embeddings=[embedding], n_results=config.retrieval_k)
     return [
         Result(page_content=doc, metadata=meta)
@@ -67,10 +76,14 @@ def vector_search(question: str, config: RAGConfig) -> list[Result]:
     ]
 
 
-def vector_search_with_distances(question: str, config: RAGConfig) -> tuple[list[Result], list[float]]:
+def vector_search_with_distances(
+    question: str,
+    config: RAGConfig,
+    on_status: StatusCallback = None,
+) -> tuple[list[Result], list[float]]:
     """Vector search returning both results and their distance scores."""
     collection = _get_collection()
-    embedding = get_embedding(question, config.embedding_model)
+    embedding = get_embedding(question, config.embedding_model, on_status=on_status)
     results = collection.query(
         query_embeddings=[embedding], n_results=config.retrieval_k, include=["documents", "metadatas", "distances"]
     )
@@ -122,9 +135,13 @@ Write ONLY the hypothetical answer paragraph, nothing else."""
     return response.choices[0].message.content
 
 
-def hyde_search(question: str, config: RAGConfig) -> list[Result]:
+def hyde_search(
+    question: str,
+    config: RAGConfig,
+    on_status: StatusCallback = None,
+) -> list[Result]:
     hypothetical = generate_hypothetical_answer(question, config)
-    return vector_search(hypothetical, config)
+    return vector_search(hypothetical, config, on_status=on_status)
 
 
 # ---------------------------------------------------------------------------
@@ -149,12 +166,16 @@ Generate diverse queries that would surface different relevant documents."""
     return QueryVariants.model_validate_json(response.choices[0].message.content).queries
 
 
-def multi_query_search(question: str, config: RAGConfig) -> list[Result]:
+def multi_query_search(
+    question: str,
+    config: RAGConfig,
+    on_status: StatusCallback = None,
+) -> list[Result]:
     variants = generate_query_variants(question, config)
     all_chunks: list[Result] = []
     seen: set[str] = set()
     for q in variants:
-        for chunk in vector_search(q, config):
+        for chunk in vector_search(q, config, on_status=on_status):
             if chunk.page_content not in seen:
                 seen.add(chunk.page_content)
                 all_chunks.append(chunk)
@@ -257,40 +278,50 @@ def make_rag_messages(
 # Main retrieval orchestrator
 # ---------------------------------------------------------------------------
 
-def fetch_context(question: str, history: list[dict] | None, config: RAGConfig) -> list[Result]:
+def fetch_context(
+    question: str,
+    history: list[dict] | None,
+    config: RAGConfig,
+    on_status: StatusCallback = None,
+) -> list[Result]:
     """Retrieve context using the configured techniques (static pipeline, no strategy wrapper)."""
     chunk_sets: list[list[Result]] = []
 
-    # Primary vector search
-    chunks_original = vector_search(question, config)
+    report(on_status, "Searching knowledge base...")
+    chunks_original = vector_search(
+        question, config, on_status=on_status,
+    )
     chunk_sets.append(chunks_original)
 
-    # Query rewriting → dual retrieval
     if config.query_rewriting:
+        report(on_status, "Rewriting query...")
         rewritten = rewrite_query(question, history, config)
-        chunks_rewritten = vector_search(rewritten, config)
+        chunks_rewritten = vector_search(
+            rewritten, config, on_status=on_status,
+        )
         chunk_sets.append(chunks_rewritten)
 
-    # HyDE
     if config.hyde:
-        chunks_hyde = hyde_search(question, config)
+        report(on_status, "Generating hypothetical answer (HyDE)...")
+        chunks_hyde = hyde_search(question, config, on_status=on_status)
         chunk_sets.append(chunks_hyde)
 
-    # Multi-query expansion
     if config.multi_query:
-        chunks_multi = multi_query_search(question, config)
+        report(on_status, "Expanding query into variants...")
+        chunks_multi = multi_query_search(
+            question, config, on_status=on_status,
+        )
         chunk_sets.append(chunks_multi)
 
-    # BM25 hybrid search
     if config.hybrid_search:
+        report(on_status, "Running keyword search...")
         chunks_keyword = keyword_search(question)
         chunk_sets.append(chunks_keyword)
 
-    # Merge all
     merged = merge_chunks(*chunk_sets)
 
-    # Reranking
     if config.reranking and merged:
+        report(on_status, "Reranking results...")
         merged = rerank(question, merged, config)
 
     return merged[: config.final_k]
@@ -302,7 +333,10 @@ def fetch_context(question: str, history: list[dict] | None, config: RAGConfig) 
 
 @retry(wait=wait)
 def generate_answer(
-    question: str, history: list[dict] | None, chunks: list[Result], config: RAGConfig
+    question: str,
+    history: list[dict] | None,
+    chunks: list[Result],
+    config: RAGConfig,
 ) -> str:
     messages = make_rag_messages(question, history, chunks)
     response = completion(model=config.answer_model, messages=messages, **_completion_kwargs(config))
@@ -313,9 +347,13 @@ def answer_question(
     question: str,
     history: list[dict] | None = None,
     config: RAGConfig | None = None,
+    on_status: StatusCallback = None,
 ) -> tuple[str, list[Result]]:
     """Static pipeline: retrieve context, generate answer."""
     config = config or RAGConfig()
-    chunks = fetch_context(question, history, config)
+    chunks = fetch_context(
+        question, history, config, on_status=on_status,
+    )
+    report(on_status, "Generating answer...")
     answer = generate_answer(question, history, chunks, config)
     return answer, chunks
